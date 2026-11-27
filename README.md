@@ -177,3 +177,33 @@ Le code utilise `MAIL_FROM_ADDRESS` et `MAIL_FROM_NAME` pour le nouvel expédite
 en conservant `MAIL_FROM` comme configuration de compatibilité. SPF/DKIM/DMARC et une
 bonne réputation d’envoi améliorent la délivrabilité, sans pouvoir garantir que chaque
 message arrive en boîte de réception.
+
+## Paiements Orange Money WebPay
+
+Le backend initie les paiements Orange Money pour les parts de contrat de colocation et
+les demandes de contrats/états des lieux. Le navigateur ne reçoit que l’URL de paiement :
+les identifiants OAuth et la clé marchand restent dans l’environnement backend. Le retour
+du navigateur ne confirme jamais un paiement ; la notification Orange Money est
+authentifiée par son jeton puis vérifiée auprès de l’API de statut Orange Money. Les
+paiements MVola conservent leur parcours manuel.
+
+Avant l’activation :
+
+1. Appliquer `src/Database/2026-11-27_orange_money_payments.sql` à la base de production.
+2. Dans le `.env` du backend, renseigner `ORANGE_MONEY_CLIENT_ID`,
+   `ORANGE_MONEY_CLIENT_SECRET` et `ORANGE_MONEY_MERCHANT_KEY` depuis le portail marchand.
+   `ORANGE_MONEY_SUBSCRIPTION_KEY` est facultative.
+3. En développement, utiliser `ORANGE_MONEY_WEBPAY_SEGMENT=dev`. Pour le compte
+   Madagascar en production, utiliser `ORANGE_MONEY_WEBPAY_SEGMENT=mg` et la devise
+   autorisée par le compte marchand (`ORANGE_MONEY_CURRENCY`, `MGA` par défaut).
+4. Renseigner `APP_BASE_URL` avec l’URL HTTPS du frontend et `PUBLIC_API_BASE_URL` avec
+   l’URL HTTPS publique du backend. Le callback envoyé à Orange est
+   `/api/payments/orange-money/notification`; cette URL doit être accessible depuis
+   Internet. En production, les deux URL doivent utiliser HTTPS.
+5. Valider le flux en environnement de test Orange avant de basculer le segment et les
+   identifiants en production.
+
+Les demandes de contrat/EDL ne deviennent payées qu’après confirmation serveur. La
+validation administrative du document reste nécessaire pour générer et archiver le PDF.
+Pour les contrats de colocation, seules les transactions Orange confirmées comptent dans
+le nombre de parts payées et dans le lancement officiel.

@@ -1004,6 +1004,9 @@ async function submitContractPayment(req, res, next) {
     if (!MOBILE_MONEY_MOYENS.includes(moyen_paiement)) {
       return res.status(400).json({ message: 'Moyen de paiement invalide (Orange Money ou MVOLA).' });
     }
+    if (moyen_paiement === 'Orange Money') {
+      return res.status(400).json({ message: 'Utilisez le paiement Orange Money sécurisé pour régler ce contrat.' });
+    }
     if (!reference_operateur || String(reference_operateur).trim().length < 4) {
       return res.status(400).json({ message: 'Référence de paiement Mobile Money requise.' });
     }
@@ -1037,7 +1040,9 @@ async function submitContractPayment(req, res, next) {
     }
 
     const already = await query(
-      "SELECT id_paiement FROM paiements WHERE id_contrat = ? AND id_utilisateur = ? AND service_type = 'contrat' LIMIT 1",
+      `SELECT id_paiement FROM paiements
+        WHERE id_contrat = ? AND id_utilisateur = ? AND service_type = 'contrat'
+          AND statut IN ('a-verifier','conforme','valide','en_attente') LIMIT 1`,
       [contratId, currentUserId]
     );
     if (already.length) {
@@ -1056,14 +1061,16 @@ async function submitContractPayment(req, res, next) {
     );
 
     const paidRows = await query(
-      "SELECT COUNT(DISTINCT id_utilisateur) AS n FROM paiements WHERE id_contrat = ? AND service_type = 'contrat'",
+      "SELECT DISTINCT id_utilisateur FROM paiements WHERE id_contrat = ? AND service_type = 'contrat' AND statut IN ('conforme','valide')",
       [contratId]
     );
-    const paidCount = Number(paidRows[0]?.n || 0);
-    const allPaid = paidCount >= nbColoc;
-    if (allPaid && contrat.statut !== 'emis') {
-      await query("UPDATE contrats SET statut = 'emis', date_emission = COALESCE(date_emission, NOW()) WHERE id_contrat = ?", [contratId]);
-    }
+    const paidIds = new Set(paidRows.map((row) => Number(row.id_utilisateur)));
+    const paidCount = colocIds.length
+      ? colocIds.filter((id) => paidIds.has(id)).length
+      : paidIds.size;
+    const allPaid = colocIds.length
+      ? colocIds.every((id) => paidIds.has(id))
+      : paidCount >= nbColoc;
 
     return res.status(201).json({
       message: allPaid
@@ -1227,8 +1234,9 @@ async function saveContractWizardStep(req, res, next) {
       const myShare = Math.ceil(Number(primaryContract.montant_total || 0) / nbColocs);
 
       const existingPay = (await query(
-        `SELECT id_paiement, reference FROM paiements 
-         WHERE id_contrat = ? AND id_utilisateur = ? AND service_type = 'contrat' LIMIT 1`,
+        `SELECT id_paiement, reference FROM paiements
+         WHERE id_contrat = ? AND id_utilisateur = ? AND service_type = 'contrat'
+           AND statut IN ('a-verifier','conforme','valide','en_attente') LIMIT 1`,
         [primaryContract.id_contrat, currentUserId]
       ))[0];
 
@@ -1252,20 +1260,19 @@ async function saveContractWizardStep(req, res, next) {
         );
       }
 
-      const paidCountRow = await query(
-        `SELECT COUNT(DISTINCT id_utilisateur) as count FROM paiements 
-         WHERE id_contrat = ? AND service_type = 'contrat'`,
+      const paidCountRows = await query(
+        `SELECT DISTINCT id_utilisateur FROM paiements
+         WHERE id_contrat = ? AND service_type = 'contrat' AND statut IN ('conforme','valide')`,
         [primaryContract.id_contrat]
       );
-      const paidCount = Number(paidCountRow[0]?.count || 1);
-      const allPaid = paidCount >= nbColocs;
-
-      if (allPaid) {
-        await query(
-          "UPDATE contrats SET statut = 'emis', date_emission = COALESCE(date_emission, NOW()) WHERE id_contrat = ?",
-          [primaryContract.id_contrat]
-        );
-      }
+      const verifiedPayerIds = new Set(paidCountRows.map((row) => Number(row.id_utilisateur)));
+      const requiredPayerIds = acceptedCandidates.map((candidate) => Number(candidate.id_utilisateur));
+      const paidCount = requiredPayerIds.length
+        ? requiredPayerIds.filter((id) => verifiedPayerIds.has(id)).length
+        : verifiedPayerIds.size;
+      const allPaid = requiredPayerIds.length
+        ? requiredPayerIds.every((id) => verifiedPayerIds.has(id))
+        : paidCount >= nbColocs;
 
       paymentInfo = {
         reference: payReference,
@@ -1499,16 +1506,19 @@ async function myContractsForAnnonce(req, res, next) {
       if (!isColoc && currentUserId !== ownerId && !isStaff) continue;
       const nb = Math.max(1, colocIds.length || Number(arows[0].total_colocataires) || 1);
       const part = Math.ceil(Number(c.montant_total || 0) / nb);
-      const paidRows = await query("SELECT DISTINCT id_utilisateur FROM paiements WHERE id_contrat = ? AND service_type = 'contrat'", [c.id_contrat]);
-      const payerIds = paidRows.map((r) => Number(r.id_utilisateur));
+      const paidRows = await query("SELECT DISTINCT id_utilisateur FROM paiements WHERE id_contrat = ? AND service_type = 'contrat' AND statut IN ('conforme','valide')", [c.id_contrat]);
+      const payerIds = new Set(paidRows.map((r) => Number(r.id_utilisateur)));
+      const paidCount = colocIds.length
+        ? colocIds.filter((id) => payerIds.has(id)).length
+        : payerIds.size;
       result.push({
         id_contrat: c.id_contrat,
         reference: c.reference,
         type: c.type,
         montant_total: Number(c.montant_total || 0),
         ma_part: part,
-        deja_paye: payerIds.includes(currentUserId),
-        paidCount: payerIds.length,
+        deja_paye: payerIds.has(currentUserId),
+        paidCount,
         total: nb,
         peut_payer: isColoc,
       });

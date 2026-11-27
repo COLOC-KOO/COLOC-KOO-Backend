@@ -1910,15 +1910,37 @@ async function updatePaiementStatus(req, res, next) {
       return res.status(400).json({ message: 'Identifiant de paiement invalide.' });
     }
     const { statut } = req.body;
-    const allowed = ['a-verifier', 'conforme', 'non-conforme', 'en-attente', 'valide', 'echoue'];
+    const allowed = ['a-verifier', 'conforme', 'non-conforme', 'en_attente', 'valide', 'echoue'];
     if (!allowed.includes(statut)) {
       return res.status(400).json({ message: 'Statut invalide.' });
     }
-    const paymentRows = await query('SELECT id_paiement FROM paiements WHERE id_paiement = ? LIMIT 1', [paiementId]);
+    const paymentRows = await query('SELECT id_paiement, id_contrat, moyen_paiement, reference_operateur FROM paiements WHERE id_paiement = ? LIMIT 1', [paiementId]);
     if (!paymentRows.length) {
       return res.status(404).json({ message: 'Paiement introuvable.' });
     }
+    if (paymentRows[0].moyen_paiement === 'Orange Money' && /^CK-/i.test(paymentRows[0].reference_operateur || '')) {
+      return res.status(409).json({ message: 'Les paiements Orange Money sont mis à jour uniquement après confirmation par l’opérateur.' });
+    }
     await query('UPDATE paiements SET statut = ? WHERE id_paiement = ?', [statut, paiementId]);
+    if (paymentRows[0].id_contrat && ['conforme', 'valide'].includes(statut)) {
+      const contractId = Number(paymentRows[0].id_contrat);
+      const parties = await query(
+        "SELECT DISTINCT id_utilisateur FROM parties_contrats WHERE id_contrat = ? AND id_utilisateur IS NOT NULL AND role LIKE '%coloc%'",
+        [contractId]
+      );
+      const paid = await query(
+        `SELECT DISTINCT id_utilisateur FROM paiements
+          WHERE id_contrat = ? AND service_type = 'contrat' AND statut IN ('conforme','valide')`,
+        [contractId]
+      );
+      const paidIds = new Set(paid.map((row) => Number(row.id_utilisateur)));
+      if (parties.length && parties.every((party) => paidIds.has(Number(party.id_utilisateur)))) {
+        await query(
+          "UPDATE contrats SET statut = 'emis', date_emission = COALESCE(date_emission, NOW()) WHERE id_contrat = ?",
+          [contractId]
+        );
+      }
+    }
     await logAction(req, 'Correction', 'paiement', paiementId, { statut });
     res.json({ message: 'Paiement mis à jour.' });
   } catch (err) {

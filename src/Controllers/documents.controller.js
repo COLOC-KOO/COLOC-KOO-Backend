@@ -50,7 +50,7 @@ async function ensureDocumentRequestsSchema() {
       archive_generated_at DATETIME NULL,
       montant INT NOT NULL,
       statut ENUM('brouillon','a-verifier','en-cours','valide','refuse') NOT NULL DEFAULT 'brouillon',
-      statut_paiement ENUM('en-attente','a-verifier','conforme','non-conforme') NOT NULL DEFAULT 'en-attente',
+      statut_paiement ENUM('en-attente','paiement-en-cours','a-verifier','conforme','non-conforme') NOT NULL DEFAULT 'en-attente',
       moyen_paiement VARCHAR(80) NULL,
       reference_operateur VARCHAR(255) NULL,
       date_creation DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -61,6 +61,12 @@ async function ensureDocumentRequestsSchema() {
       KEY idx_documents_contractuels_status (statut, statut_paiement)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  const paymentStatusColumn = await query("SHOW COLUMNS FROM demandes_documents_contractuels LIKE 'statut_paiement'");
+  if (!String(paymentStatusColumn[0]?.Type || '').includes('paiement-en-cours')) {
+    await query(
+      "ALTER TABLE demandes_documents_contractuels MODIFY COLUMN statut_paiement ENUM('en-attente','paiement-en-cours','a-verifier','conforme','non-conforme') NOT NULL DEFAULT 'en-attente'"
+    );
+  }
   await query(`
     CREATE TABLE IF NOT EXISTS empreintes_documents_contractuels (
       id_empreinte BIGINT NOT NULL AUTO_INCREMENT,
@@ -957,13 +963,16 @@ async function deleteMine(req, res, next) {
     await ensureDocumentRequestsSchema();
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: 'Demande invalide.' });
-    const rows = await query('SELECT autorisation_filename, mandat_filename, preuve_paiement FROM demandes_documents_contractuels WHERE id_demande = ? AND id_utilisateur = ? AND client_deleted = 0 LIMIT 1', [id, currentUserId(req)]);
+    const rows = await query('SELECT autorisation_filename, mandat_filename, preuve_paiement, statut_paiement FROM demandes_documents_contractuels WHERE id_demande = ? AND id_utilisateur = ? AND client_deleted = 0 LIMIT 1', [id, currentUserId(req)]);
     if (!rows.length) return res.status(404).json({ message: 'Demande introuvable.' });
+    if (rows[0].statut_paiement === 'paiement-en-cours') {
+      return res.status(409).json({ message: 'La demande ne peut pas être supprimée pendant un paiement Orange Money.' });
+    }
     const result = await query(
-      'UPDATE demandes_documents_contractuels SET client_deleted = 1, donnees = ?, clauses_ids = JSON_ARRAY(), clauses_snapshot = JSON_ARRAY(), download_token_hash = NULL, download_token_expires_at = NULL, autorisation_filename = NULL, mandat_filename = NULL, preuve_paiement = NULL WHERE id_demande = ? AND id_utilisateur = ? AND client_deleted = 0',
+      "UPDATE demandes_documents_contractuels SET client_deleted = 1, donnees = ?, clauses_ids = JSON_ARRAY(), clauses_snapshot = JSON_ARRAY(), download_token_hash = NULL, download_token_expires_at = NULL, autorisation_filename = NULL, mandat_filename = NULL, preuve_paiement = NULL WHERE id_demande = ? AND id_utilisateur = ? AND client_deleted = 0 AND statut_paiement <> 'paiement-en-cours'",
       [JSON.stringify({}), id, currentUserId(req)]
     );
-    if (!result.affectedRows) return res.status(404).json({ message: 'Demande introuvable.' });
+    if (!result.affectedRows) return res.status(409).json({ message: 'La demande a changé et ne peut pas être supprimée maintenant.' });
     for (const filename of [rows[0].autorisation_filename, rows[0].mandat_filename]) {
       if (/^[a-f0-9]{40}\.pdf$/.test(filename || '')) {
         await fs.promises.unlink(path.join(DOCUMENT_ANNEXES_DIR, filename)).catch(() => {});
@@ -989,13 +998,13 @@ async function uploadSignedAnnex(req, res, next) {
       return res.status(400).json({ message: 'Joignez un fichier PDF valide.' });
     }
     const rows = await query(
-      `SELECT id_demande, type_document, profil_demandeur, template_id, statut, autorisation_filename, mandat_filename
+      `SELECT id_demande, type_document, profil_demandeur, template_id, statut, statut_paiement, autorisation_filename, mandat_filename
          FROM demandes_documents_contractuels WHERE id_demande = ? AND id_utilisateur = ? LIMIT 1`,
       [id, currentUserId(req)]
     );
     const request = rows[0];
     if (!request) return res.status(404).json({ message: 'Demande introuvable.' });
-    if (request.statut !== 'brouillon') return res.status(409).json({ message: 'Les annexes ne peuvent être modifiées après le début du paiement.' });
+    if (request.statut !== 'brouillon' || request.statut_paiement === 'paiement-en-cours') return res.status(409).json({ message: 'Les annexes ne peuvent être modifiées après le début du paiement.' });
     const allowed = annexType === 'autorisation'
       ? request.template_id === 'contrat_intercolocs' && request.profil_demandeur === 'locataire'
       : request.template_id === 'contrat_mandacolocs' && request.profil_demandeur === 'professionnel';
@@ -1034,6 +1043,9 @@ async function submitPayment(req, res, next) {
     if (reference.length < 4 || reference.length > 255) {
       return res.status(400).json({ message: 'La référence Mobile Money doit contenir entre 4 et 255 caractères.' });
     }
+    if (/orange\s*money/i.test(String(method || ''))) {
+      return res.status(400).json({ message: 'Utilisez le paiement Orange Money sécurisé pour régler cette demande.' });
+    }
     const configuredMethods = await getConfigValue('MOBILE_MONEY', []);
     const allowedMethods = Array.isArray(configuredMethods) ? configuredMethods.map((item) => item.nom) : [];
     if (!allowedMethods.includes(method)) return res.status(400).json({ message: 'Moyen de paiement non configuré.' });
@@ -1042,11 +1054,14 @@ async function submitPayment(req, res, next) {
       return res.status(400).json({ message: 'Joignez la capture du message de confirmation MVola pour permettre la vérification.' });
     }
     const rows = await query(
-      'SELECT id_demande, reference, type_document, template_id, profil_demandeur, statut, montant, autorisation_filename, mandat_filename FROM demandes_documents_contractuels WHERE id_demande = ? AND id_utilisateur = ? LIMIT 1',
+      'SELECT id_demande, reference, type_document, template_id, profil_demandeur, statut, statut_paiement, montant, autorisation_filename, mandat_filename FROM demandes_documents_contractuels WHERE id_demande = ? AND id_utilisateur = ? LIMIT 1',
       [id, currentUserId(req)]
     );
     if (!rows.length) return res.status(404).json({ message: 'Demande introuvable.' });
     if (rows[0].statut !== 'brouillon') return res.status(409).json({ message: 'Le paiement de cette demande a déjà été soumis.' });
+    if (rows[0].statut_paiement === 'paiement-en-cours') {
+      return res.status(409).json({ message: 'Un paiement Orange Money est déjà en cours pour cette demande.' });
+    }
     if (rows[0].template_id === 'contrat_intercolocs' && rows[0].profil_demandeur === 'locataire' && !rows[0].autorisation_filename) {
       return res.status(400).json({ message: 'Ajoutez l’Autorisation de colocation signée avant le paiement.' });
     }
@@ -1091,7 +1106,7 @@ async function submitPayment(req, res, next) {
       `UPDATE demandes_documents_contractuels
           SET statut = 'a-verifier', statut_paiement = 'a-verifier',
               moyen_paiement = ?, reference_operateur = ?, preuve_paiement = ?
-        WHERE id_demande = ? AND id_utilisateur = ? AND statut = 'brouillon'`,
+        WHERE id_demande = ? AND id_utilisateur = ? AND statut = 'brouillon' AND statut_paiement = 'en-attente'`,
       [method, reference, proofFilename, id, currentUserId(req)]
     );
     if (!updateResult.affectedRows) {
@@ -1383,10 +1398,13 @@ async function updateBackoffice(req, res, next) {
     if (!rows.length) return res.status(404).json({ message: 'Demande introuvable.' });
     const request = rows[0];
     if (request.client_deleted) return res.status(404).json({ message: 'Demande introuvable.' });
+    if (request.statut_paiement === 'paiement-en-cours') {
+      return res.status(409).json({ message: 'La demande ne peut pas être modifiée pendant un paiement Orange Money.' });
+    }
     if (statut === 'valide' && !['a-verifier', 'en-cours', 'valide'].includes(request.statut)) {
       return res.status(409).json({ message: 'Le paiement doit être soumis puis vérifié avant de valider le document.' });
     }
-    if (statut === 'valide' && request.statut !== 'valide' && request.statut_paiement !== 'a-verifier') {
+    if (statut === 'valide' && request.statut !== 'valide' && !['a-verifier', 'conforme'].includes(request.statut_paiement)) {
       return res.status(409).json({ message: 'Le paiement doit être confirmé par l’équipe avant de générer le document final.' });
     }
     let savedArchive;
@@ -1504,6 +1522,7 @@ async function updateBackoffice(req, res, next) {
 }
 
 module.exports = {
+  ensureDocumentRequestsSchema,
   createDraft,
   uploadSignedAnnex,
   preview,
