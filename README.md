@@ -34,8 +34,8 @@ PORT=4000
 LIBREOFFICE_BIN=/usr/bin/soffice
 GS_BIN=/usr/bin/gs
 PDF_A_ICC_PROFILE=/usr/share/color/icc/ghostscript/default_rgb.icc
-CORS_ORIGINS=https://votre-domaine-frontend.mg
-APP_BASE_URL=https://votre-domaine-frontend.mg
+CORS_ORIGINS=https://sarintany-coloc.com
+APP_BASE_URL=https://sarintany-coloc.com
 ```
 
 La valeur `PDF_A_ICC_PROFILE` doit correspondre à un chemin réellement affiché par `find` à l'étape précédente. Puis, depuis le dossier backend :
