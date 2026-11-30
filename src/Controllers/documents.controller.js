@@ -842,26 +842,43 @@ async function createEncryptedTemplatePdf(sourcePdf, password, ownerPassword) {
   }
 }
 
-async function renderPreviewPages(pdfBuffer, watermark = 'APERÇU Coloc KOO') {
+async function renderPreviewPages(pdfBuffer) {
   const directory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'colockoo-preview-'));
   const inputPath = path.join(directory, 'preview.pdf');
   const outputPattern = path.join(directory, 'page-%03d.png');
+  const textOutputPattern = path.join(directory, 'page-text-%03d.txt');
+  const previewPageLimit = 8;
 
   try {
     await fs.promises.writeFile(inputPath, pdfBuffer, { mode: 0o600 });
     await execFileAsync(process.env.GS_BIN || 'gs', [
       '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET',
-      '-sDEVICE=png16m', '-r120', `-sOutputFile=${outputPattern}`,
-      '-c', `<< /EndPage { pop pop gsave /Helvetica findfont 9 scalefont setfont 0.45 setgray 36 18 moveto (${postScriptString(watermark)}) show grestore true } bind >> setpagedevice`,
+      '-sDEVICE=txtwrite', '-dFirstPage=1', `-dLastPage=${previewPageLimit}`,
+      `-sOutputFile=${textOutputPattern}`, '-f', inputPath,
+    ], { timeout: 120000, maxBuffer: 1024 * 1024, windowsHide: true });
+
+    const textFiles = (await fs.promises.readdir(directory))
+      .filter((name) => /^page-text-\d+\.txt$/.test(name))
+      .sort();
+    const contentPages = [];
+    for (const name of textFiles) {
+      const pageNumber = Number(name.match(/\d+/)?.[0]);
+      const pageText = await fs.promises.readFile(path.join(directory, name), 'utf8');
+      const documentContent = pageText.split('Le présent contrat constitue un modèle documentaire')[0].trim();
+      if (documentContent) contentPages.push(pageNumber);
+      if (contentPages.length === 2) break;
+    }
+    if (!contentPages.length) throw new Error('Aucune page avec du contenu n’a été trouvée pour l’aperçu du document.');
+
+    await execFileAsync(process.env.GS_BIN || 'gs', [
+      '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dQUIET',
+      '-sDEVICE=png16m', '-r120', '-dFirstPage=1', `-dLastPage=${contentPages[contentPages.length - 1]}`,
+      `-sOutputFile=${outputPattern}`,
       '-f', inputPath,
     ], { timeout: 120000, maxBuffer: 1024 * 1024, windowsHide: true });
 
-    const files = (await fs.promises.readdir(directory))
-      .filter((name) => /^page-\d+\.png$/.test(name))
-      .sort();
-    if (!files.length) throw new Error('Ghostscript n’a rendu aucune page pour l’aperçu PDF.');
-    return await Promise.all(files.slice(0, 2).map(async (name) =>
-      (await fs.promises.readFile(path.join(directory, name))).toString('base64')
+    return await Promise.all(contentPages.map(async (pageNumber) =>
+      (await fs.promises.readFile(path.join(directory, `page-${String(pageNumber).padStart(3, '0')}.png`))).toString('base64')
     ));
   } finally {
     await fs.promises.rm(directory, { recursive: true, force: true });
@@ -925,8 +942,7 @@ async function preview(req, res, next) {
       templateEdits: await getActiveTemplateEdits(),
     });
     // Le navigateur reçoit des pages image, pas le PDF éditable ni une visionneuse native.
-    const requester = [data.prenom_demandeur, data.nom_demandeur].filter(Boolean).join(' ') || data.representant || data.nom_entreprise || data.demandeur_nom_complet || 'Coloc KOO';
-    const pages = await renderPreviewPages(rendered.pdfBuffer, `APERÇU - ${requester}`);
+    const pages = await renderPreviewPages(rendered.pdfBuffer);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
     res.json({ pages });
