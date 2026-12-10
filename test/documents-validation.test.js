@@ -1,6 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validateData } = require('../src/Controllers/documents.controller');
+const { parseTextRows } = require('../src/Services/contrats-immo-data.service');
 
 function validContract(profile, levels) {
   return {
@@ -86,10 +87,18 @@ test('les trois contrats acceptent les niveaux correctement formatés et identif
   ];
 
   for (const { profile, template } of contracts) {
-    const valid = validateData('contrat', profile, validContract(profile, '\nRDC | salon, cuisine\n\nR+1 | chambres\n'), template);
+    const valid = validateData('contrat', profile, validContract(profile, '\nRDC : salon, cuisine\n\nR+1 : chambres\n'), template);
     assert.deepEqual(valid, [], `${template} doit accepter un questionnaire complet avec des niveaux valides`);
 
     const invalid = validateData('contrat', profile, validContract(profile, 'RDC salon et cuisine'), template);
     assert.deepEqual(invalid, ['niveaux_texte'], `${template} doit signaler uniquement le format invalide des niveaux`);
   }
+});
+
+test('la génération des contrats extrait le libellé et la description avec les deux séparateurs', () => {
+  const rows = parseTextRows('RDC : salon, cuisine\nR+1 | chambres', ['niveau_libelle', 'niveau_description'], true);
+  assert.deepEqual(rows, [
+    { niveau_libelle: 'RDC', niveau_description: 'salon, cuisine' },
+    { niveau_libelle: 'R+1', niveau_description: 'chambres' },
+  ]);
 });
