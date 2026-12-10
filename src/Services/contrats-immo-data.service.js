@@ -72,9 +72,13 @@ function parseList(value) {
   }
 }
 
-function parseTextRows(value, fields) {
+function parseTextRows(value, fields, allowColon = false) {
   return String(value || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean).map((line) => {
-    const parts = line.split('|').map((part) => part.trim());
+    const pipeIndex = line.indexOf('|');
+    const separatorIndex = pipeIndex >= 0 ? pipeIndex : allowColon ? line.indexOf(':') : -1;
+    const parts = separatorIndex >= 0
+      ? [line.slice(0, separatorIndex), line.slice(separatorIndex + 1)].map((part) => part.trim())
+      : [line];
     return Object.fromEntries(fields.map((field, index) => [field, parts[index] || '']));
   });
 }
@@ -222,7 +226,7 @@ function buildTemplateData({ type, profile, data, reference }) {
   result.revision_date_anniversaire = displayDate(get('revision_date_anniversaire', 'date_entree'));
   result.niveaux = parseList(supplied.niveaux).length
     ? parseList(supplied.niveaux)
-    : parseTextRows(supplied.niveaux_texte, ['niveau_libelle', 'niveau_description']);
+    : parseTextRows(supplied.niveaux_texte, ['niveau_libelle', 'niveau_description'], true);
   result.regime_solidaire = ['solidaire', 'collective', 'avec', 'oui'].includes(get('solidarite', 'regime_responsabilite').toLowerCase());
   result.gestionnaire_nom_prenom = get('gestionnaire_nom_prenom') || [get('prenom_demandeur'), get('nom_demandeur', 'representant', 'nom_entreprise')].filter(Boolean).join(' ');
   result.gestionnaire_piece_identite = get('gestionnaire_piece_identite', 'cin_demandeur', 'nif');
@@ -346,4 +350,4 @@ async function renderContratsImmoPdf(options) {
   return { templateId, templateIds, fields, docxBuffer, pdfBuffer };
 }
 
-module.exports = { TEMPLATE_BY_PROFILE, amount, amountInWords, buildTemplateData, renderContratsImmoPdf };
+module.exports = { TEMPLATE_BY_PROFILE, amount, amountInWords, buildTemplateData, parseTextRows, renderContratsImmoPdf };

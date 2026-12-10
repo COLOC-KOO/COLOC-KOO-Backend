@@ -7,7 +7,7 @@ const os = require('node:os');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const PDFDocument = require('pdfkit');
-const { renderContratsImmoPdf } = require('../Services/contrats-immo-data.service');
+const { parseTextRows, renderContratsImmoPdf } = require('../Services/contrats-immo-data.service');
 const {
   TEMPLATES,
   TEMPLATE_TITLES,
@@ -369,7 +369,7 @@ function validateData(type, profile, data, templateId) {
   if (type === 'contrat') required.push('date_entree');
   if (profile !== 'professionnel' || type === 'edl') required.push('nom_demandeur');
   if (type === 'contrat') required.push('prenom_autre_partie');
-  if (type === 'contrat' && !(profile === 'proprietaire' && data?.personne_morale === 'oui')) required.push('prenom_demandeur');
+  if (type === 'contrat' && profile !== 'professionnel' && !(profile === 'proprietaire' && data?.personne_morale === 'oui')) required.push('prenom_demandeur');
   if (type === 'edl' || (profile !== 'professionnel' && !(profile === 'proprietaire' && data?.personne_morale === 'oui'))) required.push('cin_demandeur');
   if (type === 'contrat' && data?.inclure_attestation_logement === 'oui' && (profile === 'professionnel' || profile === 'proprietaire' && data?.personne_morale === 'oui')) required.push('cin_demandeur');
   if (type === 'contrat') required.push('loyer');
@@ -437,8 +437,8 @@ function validateData(type, profile, data, templateId) {
     if (Number(data?.mois_depot) <= 0) invalidTunnel.push('mois_depot');
     if (Number(data?.periodicite_revision) <= 0) invalidTunnel.push('periodicite_revision');
     if (Number(data?.jour_paiement) < 1 || Number(data?.jour_paiement) > 31) invalidTunnel.push('jour_paiement');
-    const levels = String(data?.niveaux_texte || '').split(/\r?\n/).map((line) => line.split('|').map((part) => part.trim()));
-    if (!levels.length || levels.length > 3 || levels.some((parts) => !parts[0] || !parts[1])) invalidTunnel.push('niveaux_texte');
+    const levels = parseTextRows(data?.niveaux_texte, ['niveau_libelle', 'niveau_description'], true);
+    if (!levels.length || levels.length > 3 || levels.some((level) => !level.niveau_libelle || !level.niveau_description)) invalidTunnel.push('niveaux_texte');
     if (data?.charges_avec === 'oui') {
       const charges = String(data?.charges_lignes_texte || '').split(/\r?\n/).map((line) => line.split('|').map((part) => part.trim()));
       if (!charges.length || charges.length > 3 || charges.some((parts) => parts.length < 3 || !parts[0] || !/^\d+$/.test(parts[1] || '') || Number(parts[1]) <= 0 || !parts[2])) invalidTunnel.push('charges_lignes_texte');
